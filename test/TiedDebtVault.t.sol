@@ -44,6 +44,10 @@ contract MockERC20 {
         emit Approval(msg.sender, spender, value);
         return true;
     }
+
+    function balanceOf(address account) external view returns (uint256) {
+        return balance[account];
+    }
 }
 
 contract TiedDebtVaultTest is Test {
