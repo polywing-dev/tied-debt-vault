@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+ // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
@@ -59,13 +59,17 @@ contract MockERC20 {
 contract TiedDebtVaultTest is Test {
     MockERC20 public anchorWing;
     MockERC20 public scalpWing;
+    MockERC20 public usdc; // USDC mock
     TiedDebtVault public vault;
     address public user;
 
     function setUp() external {
         anchorWing = new MockERC20(1_000_000_000_000);
         scalpWing = new MockERC20(1_000_000_000_000);
-        vault = new TiedDebtVault(address(anchorWing), address(scalpWing));
+        usdc = new MockERC20(10_000_000); // initial supply
+        usdc.mint(address(vault), 10_000_000); // fund vault with USDC
+
+        vault = new TiedDebtVault(address(anchorWing), address(scalpWing), address(usdc));
         user = address(1);
 
         // Fund user with 11,110,000 Anchor shares (11.11 * 1_000_000) and 10,000,000 Scalp tokens.
@@ -108,6 +112,24 @@ contract TiedDebtVaultTest is Test {
         vm.startPrank(user);
         vm.expectRevert("Sale proceeds insufficient");
         vault.closeScalp(9_854_999);
+        vm.stopPrank();
+    }
+
+    // New test for closeAnchor success
+    function test_closeAnchor_success() external {
+        vm.startPrank(user);
+        vault.closeAnchor(9_855_000);
+        vm.stopPrank();
+        assertEq(vault.userAnchorShares(user), 0);
+        assertEq(vault.userTiedDebt(user), 9_850_000);
+        assertEq(vault.userEscrowedUsdc(user), 9_855_000);
+        assertEq(usdc.balanceOf(user), 9_855_000);
+    }
+
+    function test_closeAnchor_revert_insufficientProceeds() external {
+        vm.startPrank(user);
+        vm.expectRevert("Insufficient proceeds for debt and fee");
+        vault.closeAnchor(9_854_999);
         vm.stopPrank();
     }
 }

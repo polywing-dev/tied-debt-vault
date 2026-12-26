@@ -12,27 +12,36 @@ interface IERC20 {
 contract TiedDebtVault {
     IERC20 public immutable anchorWing;
     IERC20 public immutable scalpWing;
+    IERC20 public immutable usdc;
 
     uint256 public constant UNLOCK_FEE = 5_000; // $0.005 in 6-decimal units (1_000_000 = $1.00)
 
     mapping(address => uint256) public userAnchorShares;
     mapping(address => uint256) public userTiedDebt;
     mapping(address => bool) public userUnlocked;
+    mapping(address => uint256) public userEscrowedUsdc;
 
     event OpenVault(address user, uint256 anchorShares);
     event UnlockCredit(address user);
     event DrawDebt(address user, uint256 borrowAmount, uint256 slippageBuffer);
     event CloseScalp(address user, uint256 saleProceeds, bool repaid);
+    event CloseAnchor(address user, uint256 anchorSaleProceeds, uint256 lockedUsdc);
 
-    constructor(address _anchorWing, address _scalpWing) {
+    constructor(address _anchorWing, address _scalpWing, address _usdc) {
         anchorWing = IERC20(_anchorWing);
         scalpWing = IERC20(_scalpWing);
+        usdc = IERC20(_usdc);
+    }
+
+    function _maintainsSolvency(address user) internal view {
+        require(userAnchorShares[user] + userEscrowedUsdc[user] >= userTiedDebt[user] + (userUnlocked[user] ? UNLOCK_FEE : 0), "Insolvency violation");
     }
 
     function openVault(uint256 anchorShares) external {
         anchorWing.transferFrom(msg.sender, address(this), anchorShares);
         userAnchorShares[msg.sender] = anchorShares;
         emit OpenVault(msg.sender, anchorShares);
+        _maintainsSolvency(msg.sender);
     }
 
     function unlockCredit() external {
@@ -40,6 +49,7 @@ contract TiedDebtVault {
         require(!userUnlocked[msg.sender], "Already unlocked");
         userUnlocked[msg.sender] = true;
         emit UnlockCredit(msg.sender);
+        _maintainsSolvency(msg.sender);
     }
 
     function drawDebt(uint256 borrowAmount, uint256 slippageBuffer) external {
@@ -49,14 +59,41 @@ contract TiedDebtVault {
         userTiedDebt[msg.sender] += borrowAmount;
         scalpWing.transfer(msg.sender, borrowAmount);
         emit DrawDebt(msg.sender, borrowAmount, slippageBuffer);
+        _maintainsSolvency(msg.sender);
     }
 
     function closeScalp(uint256 saleProceeds) external {
-        require(saleProceeds >= userTiedDebt[msg.sender] + UNLOCK_FEE, "Sale proceeds insufficient");
-        userTiedDebt[msg.sender] = 0;
-        uint256 shares = userAnchorShares[msg.sender];
+        uint256 required = userTiedDebt[msg.sender] + (userUnlocked[msg.sender] ? 0 : UNLOCK_FEE);
+        require(userEscrowedUsdc[msg.sender] + saleProceeds >= required, "Insufficient USDC for solvency");
+        require(usdc.balanceOf(address(this)) >= required, "Insufficient USDC balance");
+
+        // lock required USDC into escrowed
+        userEscrowedUsdc[msg.sender] += required;
+        // transfer required USDC from vault to user
+        usdc.transfer(msg.sender, required);
+
+        // close Anchor Wing
         userAnchorShares[msg.sender] = 0;
-        anchorWing.transfer(msg.sender, shares);
+
         emit CloseScalp(msg.sender, saleProceeds, true);
+        _maintainsSolvency(msg.sender);
+    }
+
+    function closeAnchor(uint256 anchorSaleProceeds) external {
+        require(userTiedDebt[msg.sender] > 0, "No debt to close");
+        uint256 requiredUSDC = userTiedDebt[msg.sender] + UNLOCK_FEE;
+        require(anchorSaleProceeds >= requiredUSDC, "Insufficient proceeds for debt and fee");
+        require(usdc.balanceOf(address(this)) >= requiredUSDC, "Insufficient USDC balance");
+
+        // lock required USDC into escrowed
+        userEscrowedUsdc[msg.sender] += requiredUSDC;
+        // transfer required USDC from vault to user
+        usdc.transfer(msg.sender, requiredUSDC);
+
+        // close Anchor Wing
+        userAnchorShares[msg.sender] = 0;
+
+        emit CloseAnchor(msg.sender, anchorSaleProceeds, requiredUSDC);
+        _maintainsSolvency(msg.sender);
     }
 }
