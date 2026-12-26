@@ -1,4 +1,4 @@
- // SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
@@ -45,6 +45,12 @@ contract MockERC20 {
         return true;
     }
 
+    function mint(address to, uint256 amount) external {
+        totalSupply += amount;
+        balance[to] += amount;
+        emit Transfer(address(0), to, amount);
+    }
+
     function balanceOf(address account) external view returns (uint256) {
         return balance[account];
     }
@@ -63,8 +69,8 @@ contract TiedDebtVaultTest is Test {
         user = address(1);
 
         // Fund user with 11,110,000 Anchor shares (11.11 * 1_000_000) and 10,000,000 Scalp tokens.
-        anchorWing.transfer(user, 11_110_000);
-        scalpWing.transfer(user, 10_000_000);
+        anchorWing.mint(user, 11_110_000);
+        scalpWing.mint(user, 10_000_000);
 
         // Reproduce the $10.00 / $0.005 / $9.85 example:
         // openVault(11_110_000), unlockCredit(), drawDebt(9_850_000, 1_255_000).
@@ -72,11 +78,13 @@ contract TiedDebtVaultTest is Test {
         anchorWing.approve(address(vault), type(uint256).max);
         vault.openVault(11_110_000);
         vault.unlockCredit();
+        // Fund the vault with the Scalp tokens needed for the drawDebt transfer.
+        scalpWing.mint(address(vault), 9_850_000);
         vault.drawDebt(9_850_000, 1_255_000);
         vm.stopPrank();
     }
 
-    function test_exampleNumbers() external {
+    function test_exampleNumbers() external view {
         assertEq(vault.userAnchorShares(user), 11_110_000);
         assertEq(vault.userTiedDebt(user), 9_850_000);
     }
