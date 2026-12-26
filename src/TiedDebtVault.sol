@@ -1,4 +1,4 @@
- // SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
 interface IERC20 {
@@ -64,23 +64,18 @@ contract TiedDebtVault {
 
     function closeScalp(uint256 saleProceeds) external {
         uint256 totalRequired = userTiedDebt[msg.sender] + (userUnlocked[msg.sender] ? 0 : UNLOCK_FEE);
-        require(userEscrowedUsdc[msg.sender] + saleProceeds >= totalRequired, "Insufficient USDC for solvency");
-        require(usdc.balanceOf(address(this)) >= totalRequired, "Insufficient USDC balance in vault");
-
-        // ensure escrow covers totalRequired
+        require(userEscrowedUsdc[msg.sender] + saleProceeds >= totalRequired, "Sale proceeds insufficient");
+        // Pull any needed cash from msg.sender to cover totalRequired
         if (userEscrowedUsdc[msg.sender] < totalRequired) {
             uint256 needed = totalRequired - userEscrowedUsdc[msg.sender];
-            require(usdc.balanceOf(msg.sender) >= needed, "Insufficient USDC from user");
             usdc.transferFrom(msg.sender, address(this), needed);
             userEscrowedUsdc[msg.sender] += needed; // now equals totalRequired
         }
-        require(userEscrowedUsdc[msg.sender] >= totalRequired, "Escrow insufficient");
+        // Zero out escrow
+        userEscrowedUsdc[msg.sender] = 0;
 
-        // lock required USDC into escrow then zero out
-        userEscrowedUsdc[msg.sender] = totalRequired; // ensure exact amount
-        userEscrowedUsdc[msg.sender] = 0; // zero out escrow
-
-        // transfer required USDC from vault to user
+        // Settle the tied debt and release Anchor Wing shares
+        userTiedDebt[msg.sender] = 0;
         usdc.transfer(msg.sender, totalRequired);
 
         // release Anchor Wing shares
@@ -93,11 +88,8 @@ contract TiedDebtVault {
     function closeAnchor(uint256 anchorSaleProceeds) external {
         require(userTiedDebt[msg.sender] > 0, "No debt to close");
         uint256 requiredUSDC = userTiedDebt[msg.sender] + UNLOCK_FEE;
-        require(anchorSaleProceeds >= requiredUSDC, "Insufficient proceeds for debt and fee");
-        require(usdc.balanceOf(msg.sender) >= requiredUSDC, "Insufficient USDC from user");
-        require(usdc.balanceOf(address(this)) >= requiredUSDC, "Insufficient USDC balance in vault");
-
-        // pull required USDC from user into vault
+        require(anchorSaleProceeds >= requiredUSDC, "Insufficient anchor proceeds");
+        // Pull required USDC from user into vault
         usdc.transferFrom(msg.sender, address(this), requiredUSDC);
         userEscrowedUsdc[msg.sender] = requiredUSDC; // lock into escrow
 
