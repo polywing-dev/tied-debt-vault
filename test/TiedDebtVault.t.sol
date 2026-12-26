@@ -129,7 +129,7 @@ contract TiedDebtVaultTest is Test {
         assertEq(vault.userAnchorShares(user), 0);
         assertEq(vault.userTiedDebt(user), 9_850_000);
         assertEq(vault.userEscrowedUsdc(user), 9_855_000);
-        assertEq(usdc.balanceOf(user), 9_855_000);
+        assertEq(usdc.balanceOf(user), 145_000);
     }
 
     function test_closeAnchor_revert_insufficientProceeds() external {

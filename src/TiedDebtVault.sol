@@ -34,7 +34,11 @@ contract TiedDebtVault {
     }
 
     function _maintainsSolvency(address user) internal view {
-        require(userAnchorShares[user] + userEscrowedUsdc[user] >= userTiedDebt[user] + (userUnlocked[user] ? UNLOCK_FEE : 0), "Insolvency violation");
+        require(
+            userAnchorShares[user] + userEscrowedUsdc[user]
+                >= userTiedDebt[user] + (userUnlocked[user] ? UNLOCK_FEE : 0),
+            "Insolvency violation"
+        );
     }
 
     function openVault(uint256 anchorShares) external {
@@ -63,23 +67,23 @@ contract TiedDebtVault {
     }
 
     function closeScalp(uint256 saleProceeds) external {
-        uint256 totalRequired = userTiedDebt[msg.sender] + (userUnlocked[msg.sender] ? 0 : UNLOCK_FEE);
+        uint256 totalRequired = userTiedDebt[msg.sender] + (userUnlocked[msg.sender] ? UNLOCK_FEE : 0);
         require(userEscrowedUsdc[msg.sender] + saleProceeds >= totalRequired, "Sale proceeds insufficient");
-        // Pull any needed cash from msg.sender to cover totalRequired
+
         if (userEscrowedUsdc[msg.sender] < totalRequired) {
             uint256 needed = totalRequired - userEscrowedUsdc[msg.sender];
             usdc.transferFrom(msg.sender, address(this), needed);
-            userEscrowedUsdc[msg.sender] += needed; // now equals totalRequired
         }
-        // Zero out escrow
+
         userEscrowedUsdc[msg.sender] = 0;
-
-        // Settle the tied debt and release Anchor Wing shares
         userTiedDebt[msg.sender] = 0;
-        usdc.transfer(msg.sender, totalRequired);
+        userUnlocked[msg.sender] = false;
 
-        // release Anchor Wing shares
-        userAnchorShares[msg.sender] = 0;
+        uint256 shares = userAnchorShares[msg.sender];
+        if (shares > 0) {
+            userAnchorShares[msg.sender] = 0;
+            anchorWing.transfer(msg.sender, shares);
+        }
 
         emit CloseScalp(msg.sender, saleProceeds, true);
         _maintainsSolvency(msg.sender);
@@ -88,12 +92,10 @@ contract TiedDebtVault {
     function closeAnchor(uint256 anchorSaleProceeds) external {
         require(userTiedDebt[msg.sender] > 0, "No debt to close");
         uint256 requiredUSDC = userTiedDebt[msg.sender] + UNLOCK_FEE;
-        require(anchorSaleProceeds >= requiredUSDC, "Insufficient anchor proceeds");
-        // Pull required USDC from user into vault
-        usdc.transferFrom(msg.sender, address(this), requiredUSDC);
-        userEscrowedUsdc[msg.sender] = requiredUSDC; // lock into escrow
+        require(anchorSaleProceeds >= requiredUSDC, "Insufficient proceeds for debt and fee");
 
-        // close Anchor Wing
+        usdc.transferFrom(msg.sender, address(this), requiredUSDC);
+        userEscrowedUsdc[msg.sender] = requiredUSDC;
         userAnchorShares[msg.sender] = 0;
 
         emit CloseAnchor(msg.sender, anchorSaleProceeds, requiredUSDC);
