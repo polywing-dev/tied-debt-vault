@@ -58,23 +58,44 @@ contract TiedDebtVaultTest is Test {
         vault = new TiedDebtVault(address(anchorWing), address(scalpWing));
         user = address(1);
 
+        // Fund user with 11,110,000 Anchor shares (11.11 * 1_000_000) and 10,000,000 Scalp tokens.
+        anchorWing.transfer(user, 11_110_000);
+        scalpWing.transfer(user, 10_000_000);
+
+        // Reproduce the $10.00 / $0.005 / $9.85 example:
+        // openVault(11_110_000), unlockCredit(), drawDebt(9_850_000, 1_255_000).
+        vm.startPrank(user);
         anchorWing.approve(address(vault), type(uint256).max);
         vault.openVault(11_110_000);
         vault.unlockCredit();
         vault.drawDebt(9_850_000, 1_255_000);
-        scalpWing.transfer(address(vault), 10_000_000_000);
+        vm.stopPrank();
+    }
+
+    function test_exampleNumbers() external {
+        assertEq(vault.userAnchorShares(user), 11_110_000);
+        assertEq(vault.userTiedDebt(user), 9_850_000);
+    }
+
+    function test_maxBorrowableIs9850000() external {
+        vm.startPrank(user);
+        vm.expectRevert();
+        vault.drawDebt(9_850_001, 1_255_000);
+        vm.stopPrank();
     }
 
     function test_successfulCloseScalp() external {
-        vm.prank(user);
+        vm.startPrank(user);
         vault.closeScalp(9_855_000);
-        assert_eq(vault.userTiedDebt(user), 0);
-        assert_eq(anchorWing.balanceOf(user), 11_110_000);
+        vm.stopPrank();
+        assertEq(vault.userTiedDebt(user), 0);
+        assertEq(anchorWing.balanceOf(user), 11_110_000);
     }
 
     function test_panicSellBelowDebtReverts() external {
-        vm.prank(user);
+        vm.startPrank(user);
         vm.expectRevert("Sale proceeds insufficient");
         vault.closeScalp(9_854_999);
+        vm.stopPrank();
     }
 }
