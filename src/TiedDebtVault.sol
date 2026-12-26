@@ -63,16 +63,27 @@ contract TiedDebtVault {
     }
 
     function closeScalp(uint256 saleProceeds) external {
-        uint256 required = userTiedDebt[msg.sender] + (userUnlocked[msg.sender] ? 0 : UNLOCK_FEE);
-        require(userEscrowedUsdc[msg.sender] + saleProceeds >= required, "Insufficient USDC for solvency");
-        require(usdc.balanceOf(address(this)) >= required, "Insufficient USDC balance");
+        uint256 totalRequired = userTiedDebt[msg.sender] + (userUnlocked[msg.sender] ? 0 : UNLOCK_FEE);
+        require(userEscrowedUsdc[msg.sender] + saleProceeds >= totalRequired, "Insufficient USDC for solvency");
+        require(usdc.balanceOf(address(this)) >= totalRequired, "Insufficient USDC balance in vault");
 
-        // lock required USDC into escrowed
-        userEscrowedUsdc[msg.sender] += required;
+        // ensure escrow covers totalRequired
+        if (userEscrowedUsdc[msg.sender] < totalRequired) {
+            uint256 needed = totalRequired - userEscrowedUsdc[msg.sender];
+            require(usdc.balanceOf(msg.sender) >= needed, "Insufficient USDC from user");
+            usdc.transferFrom(msg.sender, address(this), needed);
+            userEscrowedUsdc[msg.sender] += needed; // now equals totalRequired
+        }
+        require(userEscrowedUsdc[msg.sender] >= totalRequired, "Escrow insufficient");
+
+        // lock required USDC into escrow then zero out
+        userEscrowedUsdc[msg.sender] = totalRequired; // ensure exact amount
+        userEscrowedUsdc[msg.sender] = 0; // zero out escrow
+
         // transfer required USDC from vault to user
-        usdc.transfer(msg.sender, required);
+        usdc.transfer(msg.sender, totalRequired);
 
-        // close Anchor Wing
+        // release Anchor Wing shares
         userAnchorShares[msg.sender] = 0;
 
         emit CloseScalp(msg.sender, saleProceeds, true);
@@ -83,12 +94,12 @@ contract TiedDebtVault {
         require(userTiedDebt[msg.sender] > 0, "No debt to close");
         uint256 requiredUSDC = userTiedDebt[msg.sender] + UNLOCK_FEE;
         require(anchorSaleProceeds >= requiredUSDC, "Insufficient proceeds for debt and fee");
-        require(usdc.balanceOf(address(this)) >= requiredUSDC, "Insufficient USDC balance");
+        require(usdc.balanceOf(msg.sender) >= requiredUSDC, "Insufficient USDC from user");
+        require(usdc.balanceOf(address(this)) >= requiredUSDC, "Insufficient USDC balance in vault");
 
-        // lock required USDC into escrowed
-        userEscrowedUsdc[msg.sender] += requiredUSDC;
-        // transfer required USDC from vault to user
-        usdc.transfer(msg.sender, requiredUSDC);
+        // pull required USDC from user into vault
+        usdc.transferFrom(msg.sender, address(this), requiredUSDC);
+        userEscrowedUsdc[msg.sender] = requiredUSDC; // lock into escrow
 
         // close Anchor Wing
         userAnchorShares[msg.sender] = 0;

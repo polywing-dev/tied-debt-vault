@@ -72,9 +72,15 @@ contract TiedDebtVaultTest is Test {
         vault = new TiedDebtVault(address(anchorWing), address(scalpWing), address(usdc));
         user = address(1);
 
-        // Fund user with 11,110,000 Anchor shares (11.11 * 1_000_000) and 10,000,000 Scalp tokens.
+        // Fund user with 11,110,000 Anchor shares (11.11 * 1_000_000) and 10,000_000 Scalp tokens.
         anchorWing.mint(user, 11_110_000);
         scalpWing.mint(user, 10_000_000);
+
+        // Mint USDC to user and approve vault for closeAnchor/closeScalp
+        usdc.mint(user, 10_000_000);
+        vm.prank(user);
+        usdc.approve(address(vault), type(uint256).max);
+        vm.stopPrank();
 
         // Reproduce the $10.00 / $0.005 / $9.85 example:
         // openVault(11_110_000), unlockCredit(), drawDebt(9_850_000, 1_255_000).
