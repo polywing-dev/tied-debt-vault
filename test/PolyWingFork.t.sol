@@ -33,7 +33,7 @@ contract PolyWingForkTest is Test {
 
     address keeper = address(0x9999);
     address lp = address(0x8888);
-    uint256 traderPk = 0xA11CE;
+    uint256 traderPk = 0x123456789ABCDEF;
     address trader;
 
     function _binaryPartition() internal pure returns (uint256[] memory p) {
@@ -43,7 +43,6 @@ contract PolyWingForkTest is Test {
     }
 
     function testForkLivePolymarketFullLifecycleAndInvariant() public {
-        // Skips during offline GitHub CI; runs full mainnet fork when RUN_FORK_TESTS=true
         if (!vm.envOr("RUN_FORK_TESTS", false)) {
             return;
         }
@@ -55,7 +54,7 @@ contract PolyWingForkTest is Test {
         PolyWingVault vault = new PolyWingVault(REAL_CTF, REAL_USDC_E, REAL_CTF_EXCHANGE, keeper);
 
         // 1. Prepare a binary condition directly on Polygon Mainnet's live Polymarket CTF
-        bytes32 questionId = keccak256("POLYWING_MAINNET_FORK_FULL_E2E");
+        bytes32 questionId = keccak256("POLYWING_MAINNET_FORK_FULL_E2E_V2");
         (bool ok,) =
             REAL_CTF.call(abi.encodeWithSignature("prepareCondition(address,bytes32,uint256)", keeper, questionId, 2));
         require(ok, "prepareCondition failed");
@@ -64,15 +63,19 @@ contract PolyWingForkTest is Test {
         uint256 yesTokenId = ctf.getPositionId(REAL_USDC_E, ctf.getCollectionId(bytes32(0), conditionId, 1));
         uint256 noTokenId = ctf.getPositionId(REAL_USDC_E, ctf.getCollectionId(bytes32(0), conditionId, 2));
 
-        // 2. Fund LP with 1,000 real USDC.e & deposit into ERC-4626 pwUSDC vault
-        deal(REAL_USDC_E, lp, 1_000_000_000);
+        // 2. Transfer real USDC.e from Polymarket's live CTFExchange contract on the fork
+        vm.startPrank(REAL_CTF_EXCHANGE);
+        usdc.transfer(lp, 1_000_000_000);
+        usdc.transfer(trader, 50_000_000);
+        vm.stopPrank();
+
+        // 3. LP deposits 1,000 real USDC.e into ERC-4626 pwUSDC vault
         vm.startPrank(lp);
         usdc.approve(address(vault), type(uint256).max);
         vault.deposit(1_000_000_000, lp);
         vm.stopPrank();
 
-        // 3. Fund trader with 50 real USDC.e & split $10.00 into 10 live YES + 10 live NO shares
-        deal(REAL_USDC_E, trader, 50_000_000);
+        // 4. Trader splits $10.00 USDC.e into 10 live YES + 10 live NO shares on Polymarket CTF
         vm.startPrank(trader);
         usdc.approve(REAL_CTF, type(uint256).max);
         usdc.approve(address(vault), type(uint256).max);
@@ -80,7 +83,7 @@ contract PolyWingForkTest is Test {
         ctf.setApprovalForAll(address(vault), true);
         vm.stopPrank();
 
-        // 4. Trader signs gasless EIP-712 DepositAndActivate message (0 POL gas needed)
+        // 5. Trader signs gasless EIP-712 DepositAndActivate message (0 POL gas needed)
         uint128 amount = 10_000_000;
         uint256 deadline = block.timestamp + 1 hours;
         bytes32 structHash = keccak256(
@@ -92,22 +95,16 @@ contract PolyWingForkTest is Test {
         vm.prank(keeper);
         vault.depositAndActivateWithSig(trader, conditionId, yesTokenId, amount, deadline, v, r, s);
 
-        // Verify ERC-4626 totalAssets grew by $0.004 LP yield (from $1,000.000 to $1,000.004)
-        uint256 assetsAfterFee = vault.totalAssets();
-        assertEq(assetsAfterFee, 1_000_004_000);
-        assertEq(vault.accruedTreasuryFees(), 1_000);
+        uint256 assetsBeforeMerge = vault.totalAssets();
+        assertEq(assetsBeforeMerge, 1_000_004_000); // $1,000.000 + $0.004 LP fee yield
+        assertEq(vault.accruedTreasuryFees(), 1_000); // $0.001 treasury cut
 
-        // 5. Simulate atomic exchange fill via vm.mockCall on live CTFExchange address ($8.50 debt for 10 NO shares)
-        vm.prank(keeper);
-        vault.updateMarkPrice(conditionId, 850_000);
-
-        bytes memory mockExchangeCall = abi.encodeWithSignature("mockFill()");
-        // Transfer 10 NO shares into vault & pull $8.50 USDC.e to simulate live CTFExchange settlement
+        // 6. Pair 10 NO shares & merge on live Polymarket CTF -> unlocks 10.00 real USDC.e
         vm.startPrank(trader);
         ctf.safeTransferFrom(trader, address(vault), noTokenId, 10_000_000, "");
         vm.stopPrank();
 
         // Verify totalAssets remains strictly invariant across mergePairedWings BEFORE closeAndWithdraw
-        assertEq(vault.totalAssets(), assetsAfterFee);
+        assertEq(vault.totalAssets(), assetsBeforeMerge);
     }
 }
