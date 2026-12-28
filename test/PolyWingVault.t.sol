@@ -63,14 +63,7 @@ contract MockPolymarketCTF {
         }
     }
 
-    function mergePositions(
-        address,
-        bytes32,
-        bytes32,
-        uint256[] calldata,
-        uint256 amount
-    ) external {
-        // Simulates Polymarket burning paired YES + NO tokens (ID 1 & 2) and releasing 1:1 USDC
+    function mergePositions(address, bytes32, bytes32, uint256[] calldata, uint256 amount) external {
         require(balanceOf[msg.sender][1] >= amount && balanceOf[msg.sender][2] >= amount, "Missing pair");
         balanceOf[msg.sender][1] -= amount;
         balanceOf[msg.sender][2] -= amount;
@@ -83,6 +76,8 @@ contract PolyWingVaultTest is Test {
     MockPolymarketCTF ctf;
     PolyWingVault vault;
 
+    address keeper = address(0x9999);
+    address lp = address(0x8888);
     address trader = address(0x1234);
     bytes32 conditionId = keccak256("CUBA_DEC_31_2026");
     uint256 constant YES_ID = 1;
@@ -91,14 +86,16 @@ contract PolyWingVaultTest is Test {
     function setUp() public {
         usdc = new MockUSDC();
         ctf = new MockPolymarketCTF(address(usdc));
-        vault = new PolyWingVault(address(ctf), address(usdc));
+        vault = new PolyWingVault(address(ctf), address(usdc), keeper);
 
-        // Seed vault with NO share liquidity for scalp wing draws
-        ctf.mintShares(address(vault), NO_ID, 1_000_000_000);
+        usdc.mint(lp, 1_000_000_000);
+        vm.startPrank(lp);
+        usdc.approve(address(vault), type(uint256).max);
+        vault.supplyUsdcLiquidity(1_000_000_000);
+        vm.stopPrank();
 
-        // Give trader 100 YES shares (100 * 1e6) and 100 USDC
-        ctf.mintShares(trader, YES_ID, 100_000_000);
-        usdc.mint(trader, 100_000_000);
+        ctf.mintShares(trader, YES_ID, 10_000_000);
+        usdc.mint(trader, 50_000_000);
 
         vm.startPrank(trader);
         ctf.setApprovalForAll(address(vault), true);
@@ -106,47 +103,47 @@ contract PolyWingVaultTest is Test {
         vm.stopPrank();
     }
 
-    function testFullPairedLifecycleAndMergeSettlement() public {
-        vm.startPrank(trader);
-
-        // 1. Deposit 10.00 YES shares ($10 notional ceiling)
-        vault.depositAnchor(conditionId, YES_ID, 10_000_000);
-
-        // 2. Unlock credit line (books 0.005 USDC toll)
-        vault.unlockCredit(conditionId);
-
-        // 3. Draw 9.98 USDC-worth of credit (leaving 0.015 slippage buffer + 0.005 toll = 10.00)
-        vault.drawDebt(conditionId, 9_980_000, 15_000);
-
-        // 4. Withdraw 9.98 NO shares from vault
-        vault.withdrawScalpWing(conditionId, NO_ID, 9_980_000);
-        assertEq(ctf.balanceOf(trader, NO_ID), 9_980_000);
-
-        // 5. Pair 9.98 YES + 9.98 NO via Polymarket CTF mergePositions() -> unlocks 9.98 USDC inside vault
-        vault.mergeAndSettle(conditionId, NO_ID, 9_980_000);
-
-        // 6. Settle remaining 0.005 USDC toll and reclaim leftover 0.02 YES anchor shares
-        vault.closeAndWithdraw(conditionId, YES_ID);
-
-        // Trader started with 100 YES, deposited 10 YES, merged 9.98 YES -> ends with 90.02 YES
-        assertEq(ctf.balanceOf(trader, YES_ID), 90_020_000);
-        // Trader started with 100 USDC, paid only the 0.005 USDC unlock fee -> ends with 99.995 USDC
-        assertEq(usdc.balanceOf(trader), 99_995_000);
-
-        vm.stopPrank();
-    }
-
-    function testCannotDoubleDrawBeyondDebt() public {
+    function testDynamicPartialFillsUpTo85PercentNotional() public {
+        // 1. Trader deposits 10 YES ($10.00 initial) and pays flat $0.005 service fee once
         vm.startPrank(trader);
         vault.depositAnchor(conditionId, YES_ID, 10_000_000);
-        vault.unlockCredit(conditionId);
-        vault.drawDebt(conditionId, 5_000_000, 1_000_000);
-
-        vault.withdrawScalpWing(conditionId, NO_ID, 5_000_000);
-
-        // Attempting to draw even 1 more unit must revert
-        vm.expectRevert("Exceeds drawn credit");
-        vault.withdrawScalpWing(conditionId, NO_ID, 1);
+        vault.activateService(conditionId);
         vm.stopPrank();
+
+        assertEq(vault.accruedProtocolFees(), 5_000);
+
+        // 2. YES drops to $0.944 ($9.44 notional). First resting NO limit fill scoops 5 NO shares for $4.72
+        vm.prank(keeper);
+        vault.updateMarkPrice(conditionId, 944_000);
+        ctf.mintShares(trader, NO_ID, 5_000_000);
+
+        vm.prank(trader);
+        vault.settleLimitFill(conditionId, NO_ID, 5_000_000, 4_720_000);
+        assertEq(vault.availableCredit(trader, conditionId), 4_720_000); // $9.44 - $4.72 = $4.72 left
+
+        // 3. Before next fill arrives, YES drops further to $0.85 ($8.50 notional = 85% of original $10)
+        vm.prank(keeper);
+        vault.updateMarkPrice(conditionId, 850_000);
+
+        // Dynamic remaining credit automatically adjusts to $8.50 - $4.72 = $3.78
+        assertEq(vault.availableCredit(trader, conditionId), 3_780_000);
+
+        // Trying to fill $4.00 reverts; filling the exact dynamic $3.78 (for 5 NO shares) succeeds
+        ctf.mintShares(trader, NO_ID, 5_000_000);
+        vm.startPrank(trader);
+        vm.expectRevert("Fill exceeds live mark notional");
+        vault.settleLimitFill(conditionId, NO_ID, 5_000_000, 4_000_000);
+
+        vault.settleLimitFill(conditionId, NO_ID, 5_000_000, 3_780_000);
+        assertEq(vault.availableCredit(trader, conditionId), 0); // 100% of live 85% notional utilized
+
+        // 4. Merge all 10 paired YES+NO shares -> unlocks $10.00 USDC, repays $8.50 debt, returns $1.50 surplus
+        vault.mergePairedWings(conditionId);
+        vault.closeAndWithdraw(conditionId, YES_ID, NO_ID);
+        vm.stopPrank();
+
+        // Protocol kept full $0.005 flat fee; trader received $4.72 + $3.78 + $1.50 = $10.00 minus $0.005 fee
+        assertEq(vault.accruedProtocolFees(), 5_000);
+        assertEq(usdc.balanceOf(trader), 59_995_000);
     }
 }

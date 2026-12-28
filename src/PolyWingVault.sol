@@ -29,35 +29,53 @@ interface IConditionalTokens {
 contract PolyWingVault {
     IConditionalTokens public immutable ctf;
     IERC20 public immutable usdc;
+    address public immutable oracleKeeper;
 
-    // Polygon Mainnet Polymarket ConditionalTokens & USDC.e defaults
-    uint256 public constant UNLOCK_FEE = 5_000; // 0.005 USDC (6 decimals)
+    // Flat 0.5 cent ($0.005) service fee charged once per position regardless of fill %
+    uint256 public constant FLAT_FEE = 5_000;
+    uint256 public constant PRICE_PRECISION = 1_000_000;
+    uint256 public constant MAX_PRICE_AGE = 5 minutes;
+
+    struct MarkData {
+        uint256 anchorPrice; // Live YES/anchor price in 1e6 (e.g., 944_000 = $0.944)
+        uint256 updatedAt;
+    }
 
     struct Position {
-        uint256 anchorShares;     // Deposited YES (or anchor) ERC-1155 shares
-        uint256 scalpDebt;        // Credit drawn against anchor shares
-        uint256 executedCredit;   // Scalp shares actually withdrawn/deployed
-        uint256 escrowedUsdc;     // Locked USDC backing debt
-        uint256 toll;             // Accrued protocol unlock toll
-        bool unlocked;
+        uint256 anchorShares;     // Deposited YES/anchor ERC-1155 shares
+        uint256 pairedNoShares;   // NO shares accumulated via dynamic limit fills
+        uint256 usdcDebt;         // Total USDC extended across all partial fills
+        uint256 escrowedUsdc;     // USDC unlocked from merged pairs
+        bool feePaid;             // One-time flat $0.005 fee paid
     }
 
-    // user => conditionId => Position
+    mapping(bytes32 => MarkData) public marketMarks;
     mapping(address => mapping(bytes32 => Position)) public positions;
+    mapping(address => uint256) public lpBalances;
+    uint256 public totalLpLiquidity;
+    uint256 public accruedProtocolFees;
 
+    event MarkPriceUpdated(bytes32 indexed conditionId, uint256 anchorPrice, uint256 timestamp);
+    event LiquiditySupplied(address indexed lp, uint256 amount);
+    event LiquidityWithdrawn(address indexed lp, uint256 amount);
     event AnchorDeposited(address indexed user, bytes32 indexed conditionId, uint256 yesTokenId, uint256 amount);
-    event CreditUnlocked(address indexed user, bytes32 indexed conditionId);
-    event DebtDrawn(address indexed user, bytes32 indexed conditionId, uint256 borrowAmount, uint256 slippageBuffer);
-    event ScalpWingDrawn(address indexed user, bytes32 indexed conditionId, uint256 noTokenId, uint256 amount);
-    event MergedAndSettled(address indexed user, bytes32 indexed conditionId, uint256 pairsMerged, uint256 remainingDebt);
-    event PositionClosed(address indexed user, bytes32 indexed conditionId, uint256 returnedAnchorShares, uint256 surplusUsdc);
+    event ServiceActivated(address indexed user, bytes32 indexed conditionId, uint256 flatFee);
+    event DynamicFillSettled(
+        address indexed user,
+        bytes32 indexed conditionId,
+        uint256 noSharesFilled,
+        uint256 usdcExtended,
+        uint256 remainingCreditCeiling
+    );
+    event MergedAndSettled(address indexed user, bytes32 indexed conditionId, uint256 pairsMerged, uint256 usdcUnlocked);
+    event PositionClosed(address indexed user, bytes32 indexed conditionId, uint256 returnedYes, uint256 returnedNo, uint256 surplusUsdc);
 
-    constructor(address _ctf, address _usdc) {
+    constructor(address _ctf, address _usdc, address _oracleKeeper) {
         ctf = IConditionalTokens(_ctf);
         usdc = IERC20(_usdc);
+        oracleKeeper = _oracleKeeper;
     }
 
-    // Required ERC-1155 receiver hooks so Polymarket CTF can transfer shares into this vault
     function onERC1155Received(address, address, uint256, uint256, bytes calldata) external pure returns (bytes4) {
         return this.onERC1155Received.selector;
     }
@@ -70,102 +88,149 @@ contract PolyWingVault {
         return this.onERC1155BatchReceived.selector;
     }
 
-    function _maintainsSolvency(address user, bytes32 conditionId) internal view {
-        Position storage p = positions[user][conditionId];
-        require(
-            p.anchorShares + p.escrowedUsdc >= p.scalpDebt + p.toll,
-            "Solvency invariant violated"
-        );
+    // --- 1. REAL-TIME MARK VALUATION ---
+
+    function updateMarkPrice(bytes32 conditionId, uint256 anchorPrice) external {
+        require(msg.sender == oracleKeeper, "Only oracle keeper");
+        require(anchorPrice > 0 && anchorPrice <= PRICE_PRECISION, "Invalid price");
+        marketMarks[conditionId] = MarkData({anchorPrice: anchorPrice, updatedAt: block.timestamp});
+        emit MarkPriceUpdated(conditionId, anchorPrice, block.timestamp);
     }
 
-    /// @notice Deposit Polymarket ERC-1155 anchor shares (e.g., YES) as collateral
+    /// @notice Live notional value of deposited anchor shares (e.g., $10.00 -> $9.44 -> $8.50)
+    function getMarkNotional(address user, bytes32 conditionId) public view returns (uint256) {
+        MarkData memory m = marketMarks[conditionId];
+        require(m.updatedAt > 0 && block.timestamp - m.updatedAt <= MAX_PRICE_AGE, "Stale mark price");
+        return (positions[user][conditionId].anchorShares * m.anchorPrice) / PRICE_PRECISION;
+    }
+
+    /// @notice Remaining USDC credit extendable right now based on live mark notional
+    function availableCredit(address user, bytes32 conditionId) public view returns (uint256) {
+        Position memory p = positions[user][conditionId];
+        uint256 liveNotional = getMarkNotional(user, conditionId);
+        if (liveNotional <= p.usdcDebt) {
+            return 0;
+        }
+        return liveNotional - p.usdcDebt;
+    }
+
+    // --- 2. USDC LIQUIDITY POOL ---
+
+    function supplyUsdcLiquidity(uint256 amount) external {
+        require(amount > 0, "Zero amount");
+        require(usdc.transferFrom(msg.sender, address(this), amount), "USDC transfer failed");
+        lpBalances[msg.sender] += amount;
+        totalLpLiquidity += amount;
+        emit LiquiditySupplied(msg.sender, amount);
+    }
+
+    function withdrawUsdcLiquidity(uint256 amount) external {
+        require(lpBalances[msg.sender] >= amount, "Exceeds LP balance");
+        require(usdc.balanceOf(address(this)) >= amount, "Liquidity currently utilized");
+        lpBalances[msg.sender] -= amount;
+        totalLpLiquidity -= amount;
+        require(usdc.transfer(msg.sender, amount), "USDC transfer failed");
+        emit LiquidityWithdrawn(msg.sender, amount);
+    }
+
+    // --- 3. DYNAMIC RESTING-LIMIT DEBT EXTENSION ---
+
     function depositAnchor(bytes32 conditionId, uint256 yesTokenId, uint256 amount) external {
         require(amount > 0, "Zero amount");
         ctf.safeTransferFrom(msg.sender, address(this), yesTokenId, amount, "");
         positions[msg.sender][conditionId].anchorShares += amount;
         emit AnchorDeposited(msg.sender, conditionId, yesTokenId, amount);
-        _maintainsSolvency(msg.sender, conditionId);
     }
 
-    /// @notice Activate tied credit line and book one-time unlock fee
-    function unlockCredit(bytes32 conditionId) external {
+    /// @notice Customer pays flat $0.005 once; protocol keeps it regardless of final fill %
+    function activateService(bytes32 conditionId) external {
         Position storage p = positions[msg.sender][conditionId];
-        require(p.anchorShares >= UNLOCK_FEE, "Insufficient anchor shares for fee");
-        require(!p.unlocked, "Already unlocked");
-        p.unlocked = true;
-        p.toll = UNLOCK_FEE;
-        emit CreditUnlocked(msg.sender, conditionId);
-        _maintainsSolvency(msg.sender, conditionId);
+        require(p.anchorShares > 0, "No anchor collateral");
+        require(!p.feePaid, "Flat 0.5c fee already paid");
+        require(usdc.transferFrom(msg.sender, address(this), FLAT_FEE), "Flat 0.5c fee transfer failed");
+        p.feePaid = true;
+        accruedProtocolFees += FLAT_FEE;
+        emit ServiceActivated(msg.sender, conditionId, FLAT_FEE);
     }
 
-    /// @notice Underwrite debt against locked anchor shares with a slippage buffer
-    function drawDebt(bytes32 conditionId, uint256 borrowAmount, uint256 slippageBuffer) external {
+    /// @notice Settles each partial or full resting NO limit fill dynamically against live notional
+    function settleLimitFill(
+        bytes32 conditionId,
+        uint256 noTokenId,
+        uint256 noSharesFilled,
+        uint256 usdcCostToPay
+    ) external {
         Position storage p = positions[msg.sender][conditionId];
-        require(p.unlocked, "Credit not unlocked");
-        uint256 newDebt = p.scalpDebt + borrowAmount;
-        require(
-            p.anchorShares >= newDebt + slippageBuffer + p.toll,
-            "Insufficient floor or slippage buffer"
+        require(p.feePaid, "Pay flat 0.5c fee first");
+        require(noSharesFilled > 0 && usdcCostToPay > 0, "Zero fill");
+
+        // Enforce live collateral ceiling at the exact moment this fill arrives
+        uint256 maxExtendable = availableCredit(msg.sender, conditionId);
+        require(usdcCostToPay <= maxExtendable, "Fill exceeds live mark notional");
+        require(usdc.balanceOf(address(this)) >= usdcCostToPay, "Insufficient pool USDC");
+
+        // Lock the filled NO shares inside the vault alongside the YES anchor shares
+        ctf.safeTransferFrom(msg.sender, address(this), noTokenId, noSharesFilled, "");
+
+        p.pairedNoShares += noSharesFilled;
+        p.usdcDebt += usdcCostToPay;
+
+        // Release the USDC payment to settle the limit order fill
+        require(usdc.transfer(msg.sender, usdcCostToPay), "USDC fill settlement failed");
+
+        emit DynamicFillSettled(
+            msg.sender,
+            conditionId,
+            noSharesFilled,
+            usdcCostToPay,
+            availableCredit(msg.sender, conditionId)
         );
-        p.scalpDebt = newDebt;
-        emit DebtDrawn(msg.sender, conditionId, borrowAmount, slippageBuffer);
-        _maintainsSolvency(msg.sender, conditionId);
     }
 
-    /// @notice Draw opposing wing shares (NO) from vault liquidity up to drawn debt
-    function withdrawScalpWing(bytes32 conditionId, uint256 noTokenId, uint256 amount) external {
+    /// @notice Automatically pair locked YES + NO shares and merge into $1.00 USDC on Polymarket CTF
+    function mergePairedWings(bytes32 conditionId) external {
         Position storage p = positions[msg.sender][conditionId];
-        require(p.executedCredit + amount <= p.scalpDebt, "Exceeds drawn credit");
-        p.executedCredit += amount;
-        ctf.safeTransferFrom(address(this), msg.sender, noTokenId, amount, "");
-        emit ScalpWingDrawn(msg.sender, conditionId, noTokenId, amount);
-    }
+        uint256 pairs = p.anchorShares < p.pairedNoShares ? p.anchorShares : p.pairedNoShares;
+        require(pairs > 0, "No paired wings to merge");
 
-    /// @notice Deposit matching NO shares and atomically merge YES+NO pairs into $1.00 USDC via Polymarket CTF
-    function mergeAndSettle(bytes32 conditionId, uint256 noTokenId, uint256 pairAmount) external {
-        Position storage p = positions[msg.sender][conditionId];
-        require(p.anchorShares >= pairAmount, "Not enough anchor shares to pair");
-        require(pairAmount > 0, "Zero pairs");
-
-        // Pull user's NO shares into vault
-        ctf.safeTransferFrom(msg.sender, address(this), noTokenId, pairAmount, "");
-
-        // Burn equal YES + NO shares on Polymarket CTF to unlock 1:1 USDC
         uint256[] memory partition = new uint256[](2);
-        partition[0] = 1; // YES index set
-        partition[1] = 2; // NO index set
-        ctf.mergePositions(address(usdc), bytes32(0), conditionId, partition, pairAmount);
+        partition[0] = 1;
+        partition[1] = 2;
+        ctf.mergePositions(address(usdc), bytes32(0), conditionId, partition, pairs);
 
-        p.anchorShares -= pairAmount;
-        p.escrowedUsdc += pairAmount;
+        p.anchorShares -= pairs;
+        p.pairedNoShares -= pairs;
+        p.escrowedUsdc += pairs;
 
-        emit MergedAndSettled(msg.sender, conditionId, pairAmount, p.scalpDebt);
-        _maintainsSolvency(msg.sender, conditionId);
+        emit MergedAndSettled(msg.sender, conditionId, pairs, pairs);
     }
 
-    /// @notice Settle remaining debt/toll in USDC and reclaim remaining anchor shares & surplus USDC
-    function closeAndWithdraw(bytes32 conditionId, uint256 yesTokenId) external {
+    /// @notice Settle any remaining debt and withdraw leftover YES/NO shares + surplus USDC
+    function closeAndWithdraw(bytes32 conditionId, uint256 yesTokenId, uint256 noTokenId) external {
         Position storage p = positions[msg.sender][conditionId];
-        uint256 totalOwed = p.scalpDebt + p.toll;
+        uint256 debtOwed = p.usdcDebt;
 
-        if (p.escrowedUsdc < totalOwed) {
-            uint256 shortfall = totalOwed - p.escrowedUsdc;
-            require(usdc.transferFrom(msg.sender, address(this), shortfall), "USDC settlement failed");
+        if (p.escrowedUsdc < debtOwed) {
+            uint256 shortfall = debtOwed - p.escrowedUsdc;
+            require(usdc.transferFrom(msg.sender, address(this), shortfall), "Debt repayment failed");
             p.escrowedUsdc += shortfall;
         }
 
-        uint256 surplusUsdc = p.escrowedUsdc - totalOwed;
-        uint256 remainingAnchor = p.anchorShares;
+        uint256 surplusUsdc = p.escrowedUsdc - debtOwed;
+        uint256 remainingYes = p.anchorShares;
+        uint256 remainingNo = p.pairedNoShares;
 
         delete positions[msg.sender][conditionId];
 
-        if (remainingAnchor > 0) {
-            ctf.safeTransferFrom(address(this), msg.sender, yesTokenId, remainingAnchor, "");
+        if (remainingYes > 0) {
+            ctf.safeTransferFrom(address(this), msg.sender, yesTokenId, remainingYes, "");
+        }
+        if (remainingNo > 0) {
+            ctf.safeTransferFrom(address(this), msg.sender, noTokenId, remainingNo, "");
         }
         if (surplusUsdc > 0) {
-            require(usdc.transfer(msg.sender, surplusUsdc), "Surplus USDC transfer failed");
-        }
-
-        emit PositionClosed(msg.sender, conditionId, remainingAnchor, surplusUsdc);
-    }
+require(usdc.transfer(msg.sender, surplusUsdc), "Surplus transfer failed");
+}
+emit PositionClosed(msg.sender, conditionId, remainingYes, remainingNo, surplusUsdc);
+}
 }
