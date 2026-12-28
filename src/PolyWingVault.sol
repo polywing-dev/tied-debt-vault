@@ -30,6 +30,11 @@ contract PolyWingVault {
     uint256 public constant PRICE_PRECISION = 1_000_000;
     uint256 public constant MAX_PRICE_AGE = 5 minutes;
 
+    bytes32 public immutable DOMAIN_SEPARATOR;
+    bytes32 public constant DEPOSIT_ACTIVATE_TYPEHASH = keccak256(
+        "DepositAndActivate(address user,bytes32 conditionId,uint256 yesTokenId,uint128 amount,uint256 nonce,uint256 deadline)"
+    );
+
     struct MarkData {
         uint128 anchorPrice; // Live YES/anchor price in 1e6
         uint128 updatedAt;
@@ -46,6 +51,7 @@ contract PolyWingVault {
 
     mapping(bytes32 => MarkData) public marketMarks;
     mapping(address => mapping(bytes32 => Position)) public positions;
+    mapping(address => uint256) public nonces;
     mapping(address => uint256) public lpBalances;
     uint256 public totalLpLiquidity;
     uint256 public accruedProtocolFees;
@@ -55,6 +61,7 @@ contract PolyWingVault {
     event LiquidityWithdrawn(address indexed lp, uint256 amount);
     event AnchorDeposited(address indexed user, bytes32 indexed conditionId, uint256 yesTokenId, uint256 amount);
     event ServiceActivated(address indexed user, bytes32 indexed conditionId, uint256 flatFee);
+    event ProtocolFeesWithdrawn(address indexed to, uint256 amount);
     event DynamicFillSettled(
         address indexed user,
         bytes32 indexed conditionId,
@@ -73,6 +80,15 @@ contract PolyWingVault {
         ctf = IConditionalTokens(_ctf);
         usdc = IERC20(_usdc);
         oracleKeeper = _oracleKeeper;
+        DOMAIN_SEPARATOR = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256(bytes("PolyWingVault")),
+                keccak256(bytes("1")),
+                block.chainid,
+                address(this)
+            )
+        );
     }
 
     function onERC1155Received(address, address, uint256, uint256, bytes calldata) external pure returns (bytes4) {
@@ -94,6 +110,16 @@ contract PolyWingVault {
         require(anchorPrice > 0 && anchorPrice <= PRICE_PRECISION, "Invalid price");
         marketMarks[conditionId] = MarkData({anchorPrice: uint128(anchorPrice), updatedAt: uint128(block.timestamp)});
         emit MarkPriceUpdated(conditionId, anchorPrice, block.timestamp);
+    }
+
+    function withdrawProtocolFees(address to) external {
+        require(msg.sender == oracleKeeper, "Only oracle keeper");
+        require(to != address(0), "Zero address");
+        uint256 amount = accruedProtocolFees;
+        require(amount > 0, "No fees to withdraw");
+        accruedProtocolFees = 0;
+        require(usdc.transfer(to, amount), "Fee transfer failed");
+        emit ProtocolFeesWithdrawn(to, amount);
     }
 
     function getMarkNotional(address user, bytes32 conditionId) public view returns (uint256) {
@@ -132,21 +158,47 @@ contract PolyWingVault {
 
     // --- 3. SINGLE-CALL DEPOSIT + ACTIVATION & DYNAMIC FILL SETTLEMENT ---
 
-    /// @notice Gas-saving 1-click entry: deposits YES collateral and pays flat $0.005 fee in one tx
-    function depositAndActivate(bytes32 conditionId, uint256 yesTokenId, uint128 amount) external {
+    function _executeDepositAndActivate(address user, bytes32 conditionId, uint256 yesTokenId, uint128 amount)
+        internal
+    {
         require(amount > 0, "Zero amount");
-        Position storage p = positions[msg.sender][conditionId];
+        Position storage p = positions[user][conditionId];
 
-        ctf.safeTransferFrom(msg.sender, address(this), yesTokenId, amount, "");
+        ctf.safeTransferFrom(user, address(this), yesTokenId, amount, "");
         p.anchorShares += amount;
-        emit AnchorDeposited(msg.sender, conditionId, yesTokenId, amount);
+        emit AnchorDeposited(user, conditionId, yesTokenId, amount);
 
         if (!p.feePaid) {
-            require(usdc.transferFrom(msg.sender, address(this), FLAT_FEE), "Flat 0.5c fee transfer failed");
+            require(usdc.transferFrom(user, address(this), FLAT_FEE), "Flat 0.5c fee transfer failed");
             p.feePaid = true;
             accruedProtocolFees += FLAT_FEE;
-            emit ServiceActivated(msg.sender, conditionId, FLAT_FEE);
+            emit ServiceActivated(user, conditionId, FLAT_FEE);
         }
+    }
+
+    function depositAndActivateWithSig(
+        address user,
+        bytes32 conditionId,
+        uint256 yesTokenId,
+        uint128 amount,
+        uint256 deadline,
+        uint8 v,
+        bytes32 r,
+        bytes32 s
+    ) external {
+        require(block.timestamp <= deadline, "Signature expired");
+        uint256 currentNonce = nonces[user]++;
+        bytes32 structHash = keccak256(
+            abi.encode(DEPOSIT_ACTIVATE_TYPEHASH, user, conditionId, yesTokenId, amount, currentNonce, deadline)
+        );
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, structHash));
+        address recovered = ecrecover(digest, v, r, s);
+        require(recovered != address(0) && recovered == user, "Invalid EIP-712 signature");
+        _executeDepositAndActivate(user, conditionId, yesTokenId, amount);
+    }
+
+    function depositAndActivate(bytes32 conditionId, uint256 yesTokenId, uint128 amount) external {
+        _executeDepositAndActivate(msg.sender, conditionId, yesTokenId, amount);
     }
 
     function depositAnchor(bytes32 conditionId, uint256 yesTokenId, uint128 amount) external {

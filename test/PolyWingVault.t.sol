@@ -77,13 +77,16 @@ contract PolyWingVaultTest is Test {
     PolyWingVault vault;
 
     address keeper = address(0x9999);
+    address treasury = address(0x7777);
+    uint256 traderPk = 0xA11CE;
     address lp = address(0x8888);
-    address trader = address(0x1234);
+    address trader;
     bytes32 conditionId = keccak256("CUBA_DEC_31_2026");
     uint256 constant YES_ID = 1;
     uint256 constant NO_ID = 2;
 
     function setUp() public {
+        trader = vm.addr(traderPk);
         usdc = new MockUSDC();
         ctf = new MockPolymarketCTF(address(usdc));
         vault = new PolyWingVault(address(ctf), address(usdc), keeper);
@@ -101,6 +104,33 @@ contract PolyWingVaultTest is Test {
         ctf.setApprovalForAll(address(vault), true);
         usdc.approve(address(vault), type(uint256).max);
         vm.stopPrank();
+    }
+
+    function testGaslessEIP712DepositAndFeeSweep() public {
+        uint128 amount = 10_000_000;
+        uint256 nonce = vault.nonces(trader);
+        uint256 deadline = block.timestamp + 1 hours;
+
+        bytes32 structHash = keccak256(
+            abi.encode(vault.DEPOSIT_ACTIVATE_TYPEHASH(), trader, conditionId, YES_ID, amount, nonce, deadline)
+        );
+        bytes32 digest = keccak256(abi.encodePacked("\x19\x01", vault.DOMAIN_SEPARATOR(), structHash));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(traderPk, digest);
+
+        vm.prank(keeper);
+        vault.depositAndActivateWithSig(trader, conditionId, YES_ID, amount, deadline, v, r, s);
+
+        assertEq(vault.nonces(trader), 1);
+        assertEq(vault.accruedProtocolFees(), 5_000);
+
+        vm.prank(keeper);
+        vm.expectRevert("Invalid EIP-712 signature");
+        vault.depositAndActivateWithSig(trader, conditionId, YES_ID, amount, deadline, v, r, s);
+
+        vm.prank(keeper);
+        vault.withdrawProtocolFees(treasury);
+        assertEq(usdc.balanceOf(treasury), 5_000);
+        assertEq(vault.accruedProtocolFees(), 0);
     }
 
     function testDynamicPartialFillsUpTo85PercentNotional() public {
