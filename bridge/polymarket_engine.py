@@ -5,7 +5,7 @@ from py_clob_client.client import ClobClient
 from py_clob_client.clob_types import OrderArgs, OrderType
 from py_clob_client.order_builder.constants import BUY, SELL
 
-load_dotenv()
+load_dotenv(os.path.expanduser("~/polymarket-bot/.env"))
 
 class PolyEngine:
     def __init__(self, dry_run=True):

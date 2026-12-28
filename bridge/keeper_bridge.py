@@ -6,7 +6,7 @@ from py_clob_client.client import ClobClient
 from py_clob_client.clob_types import OrderArgs, OrderType
 from py_clob_client.order_builder.constants import BUY
 
-load_dotenv()
+load_dotenv(os.path.expanduser("~/polymarket-bot/.env"))
 
 DRY_RUN = True
 SIMULATE_MODE = True
