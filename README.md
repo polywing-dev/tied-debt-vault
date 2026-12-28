@@ -1,5 +1,8 @@
 # PolyWing (`tied-debt-vault`)
 
+> **Copyright & Disclaimer:** Copyright (c) 2026 `polywing-dev`. All rights reserved. Licensed under Business Source License 1.1 (see `LICENSE`). This repository contains experimental, unaudited smart-contract and keeper software provided "as is" without warranty of any kind. Users are solely responsible for compliance with their local laws and regulations.
+
+
 An oracle-light, real-time mark-to-market **collateralized debt extension protocol** for paired binary prediction market positions on Polymarket (Polygon PoS).
 
 By locking an anchor leg (`YES` or `NO` ERC-1155 shares) inside `PolyWingVault`, traders unlock dynamic USDC.e credit sized strictly to the live notional value of their collateral to acquire the opposing wing on Polymarket's order book—charging an all-in flat **\$0.005 (half-cent)** service fee on 0%-fee political/event markets and settling via atomic `mergePositions()` on Gnosis Conditional Tokens.
