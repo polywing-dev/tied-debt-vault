@@ -46,8 +46,7 @@ contract TiedDebtVault {
 
     function _maintainsSolvency(address user) internal view {
         require(
-            userAnchorShares[user] + userEscrowedUsdc[user]
-                >= userTiedDebt[user] + userToll[user],
+            userAnchorShares[user] + userEscrowedUsdc[user] >= userTiedDebt[user] + userToll[user],
             "Insolvency violation"
         );
     }
@@ -105,10 +104,7 @@ contract TiedDebtVault {
     function executeWing(address wing, uint256 amount) external {
         require(userOptedIn[msg.sender], "Not opted in");
         require(allowedWings[wing], "Wing not allowlisted");
-        require(
-            userExecutedCredit[msg.sender] + amount <= userTiedDebt[msg.sender],
-            "Exceeds drawn credit"
-        );
+        require(userExecutedCredit[msg.sender] + amount <= userTiedDebt[msg.sender], "Exceeds drawn credit");
         userExecutedCredit[msg.sender] += amount;
         require(IERC20(wing).transfer(msg.sender, amount), "Wing transfer failed");
         emit WingExecuted(msg.sender, wing, amount);
