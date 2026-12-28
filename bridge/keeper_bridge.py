@@ -140,7 +140,7 @@ class PolyWingBridge:
         self.active_order_usdc = order_usdc
         self.accounted_matched_shares = 0.0
 
-    def settle_partial_fill(self, filled_shares, usdc_spent):
+    def settle_partial_fill(self, filled_shares, usdc_spent, exchange_calldata=b""):
         if DRY_RUN:
             self.sim_usdc_debt = round(self.sim_usdc_debt + usdc_spent, 6)
             print(f"[SETTLE -> VAULT] +{filled_shares} NO | +${usdc_spent:.2f} debt | Left: ${self.get_available_credit():.2f}")
@@ -152,7 +152,7 @@ class PolyWingBridge:
             int(NO_TOKEN_ID),
             int(round(filled_shares * 1_000_000)),
             int(round(usdc_spent * 1_000_000)),
-            b"",  # Replace with encoded CTFExchange.fillOrder(...) calldata in live execution
+            exchange_calldata,
         ).build_transaction({
             "from": self.account.address,
             "nonce": self.w3.eth.get_transaction_count(self.account.address),
@@ -207,6 +207,31 @@ class PolyWingBridge:
             print(f"[POLL] YES=${yes_bid:.3f} | Credit=${credit:.2f} | Open=${self.active_order_usdc:.2f}")
 
 
+
+    def encode_ctf_exchange_fill(self, maker_order_dict, fill_amount_raw):
+        order_tuple = (
+            int(maker_order_dict["salt"]),
+            Web3.to_checksum_address(maker_order_dict["maker"]),
+            Web3.to_checksum_address(maker_order_dict["signer"]),
+            Web3.to_checksum_address(maker_order_dict["taker"]),
+            int(maker_order_dict["tokenId"]),
+            int(maker_order_dict["makerAmount"]),
+            int(maker_order_dict["takerAmount"]),
+            int(maker_order_dict["expiration"]),
+            int(maker_order_dict["nonce"]),
+            int(maker_order_dict["feeRateBps"]),
+            int(maker_order_dict["side"]),
+            int(maker_order_dict["signatureType"]),
+            bytes.fromhex(maker_order_dict["signature"].removeprefix("0x")),
+        )
+        selector = self.w3.keccak(
+            text="fillOrder((uint256,address,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint8,uint8,bytes),uint256)"
+        )[:4]
+        encoded_args = self.w3.codec.encode(
+            list(("(uint256,address,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint8,uint8,bytes)", "uint256")),
+            list((order_tuple, int(fill_amount_raw))),
+        )
+        return selector + encoded_args
 
     def sign_gasless_deposit(self, user_private_key, condition_id_hex, yes_token_id, amount_shares, ttl_seconds=3600):
         signer = Account.from_key(user_private_key)
