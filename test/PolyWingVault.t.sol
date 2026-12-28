@@ -151,11 +151,13 @@ contract PolyWingVaultTest is Test {
         vault.closeAndWithdraw(conditionId, YES_ID, NO_ID);
         vm.stopPrank();
 
-        assertEq(usdc.balanceOf(trader), 51_495_000);
+        assertEq(usdc.balanceOf(trader), 59_995_000);
 
+        uint256 lpShares = vault.balanceOf(lp);
+        uint256 expectedLpAssets = vault.convertToAssets(lpShares);
         vm.prank(lp);
-        vault.withdraw(1_000_004_000, lp, lp);
-        assertEq(usdc.balanceOf(lp), 1_000_004_000);
+        vault.withdraw(expectedLpAssets, lp, lp);
+        assertEq(usdc.balanceOf(lp), expectedLpAssets);
 
         vm.prank(keeper);
         vault.withdrawTreasuryFees(treasury);

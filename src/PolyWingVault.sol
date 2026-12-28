@@ -65,6 +65,11 @@ contract PolyWingVault {
         bool feePaid;
     }
 
+    struct BalanceSnapshot {
+        uint256 usdc;
+        uint256 shares;
+    }
+
     mapping(bytes32 => MarkData) public marketMarks;
     mapping(address => mapping(bytes32 => Position)) public positions;
     mapping(address => uint256) public nonces;
@@ -297,19 +302,19 @@ contract PolyWingVault {
         require(minNoSharesOut > 0 && maxUsdcSpend > 0, "Zero fill");
         require(maxUsdcSpend <= availableCredit(user, conditionId), "Exceeds live mark notional");
 
-        uint256 usdcBefore = asset.balanceOf(address(this));
+        BalanceSnapshot memory beforeSnap =
+            BalanceSnapshot({usdc: asset.balanceOf(address(this)), shares: ctf.balanceOf(address(this), noTokenId)});
         require(
-            usdcBefore > accruedTreasuryFees && usdcBefore - accruedTreasuryFees >= maxUsdcSpend,
+            beforeSnap.usdc > accruedTreasuryFees && beforeSnap.usdc - accruedTreasuryFees >= maxUsdcSpend,
             "Insufficient pool USDC"
         );
-        uint256 noSharesBefore = ctf.balanceOf(address(this), noTokenId);
 
         require(asset.approve(ctfExchange, maxUsdcSpend), "Exchange approve failed");
         (bool ok,) = ctfExchange.call(exchangeCalldata);
         require(ok, "CTFExchange atomic fill failed");
         require(asset.approve(ctfExchange, 0), "Approve reset failed");
 
-        _finalizeAtomicFill(user, conditionId, noTokenId, minNoSharesOut, maxUsdcSpend, usdcBefore, noSharesBefore);
+        _finalizeAtomicFill(user, conditionId, noTokenId, minNoSharesOut, maxUsdcSpend, beforeSnap);
     }
 
     function _finalizeAtomicFill(
@@ -318,15 +323,15 @@ contract PolyWingVault {
         uint256 noTokenId,
         uint128 minNoSharesOut,
         uint128 maxUsdcSpend,
-        uint256 usdcBefore,
-        uint256 noSharesBefore
+        BalanceSnapshot memory beforeSnap
     ) internal {
-        uint256 usdcAfter = asset.balanceOf(address(this));
-        uint256 noSharesAfter = ctf.balanceOf(address(this), noTokenId);
-        require(usdcBefore >= usdcAfter && noSharesAfter >= noSharesBefore, "Invalid deltas");
+        BalanceSnapshot memory afterSnap = BalanceSnapshot({
+            usdc: asset.balanceOf(address(this)), shares: ctf.balanceOf(address(this), noTokenId)
+        });
+        require(beforeSnap.usdc >= afterSnap.usdc && afterSnap.shares >= beforeSnap.shares, "Invalid deltas");
 
-        uint256 actualUsdcSpent = usdcBefore - usdcAfter;
-        uint256 actualNoReceived = noSharesAfter - noSharesBefore;
+        uint256 actualUsdcSpent = beforeSnap.usdc - afterSnap.usdc;
+        uint256 actualNoReceived = afterSnap.shares - beforeSnap.shares;
         require(actualUsdcSpent > 0 && actualUsdcSpent <= maxUsdcSpend, "Overspent USDC");
         require(actualNoReceived >= minNoSharesOut, "Insufficient NO shares received");
 
@@ -355,27 +360,34 @@ contract PolyWingVault {
         p.pairedNoShares -= pairs;
         p.escrowedUsdc += uint120(mergedUsdc);
 
+        uint256 debtRepaid = mergedUsdc < p.usdcDebt ? mergedUsdc : p.usdcDebt;
+        if (debtRepaid > 0) {
+            p.usdcDebt -= uint128(debtRepaid);
+            uint256 activeReduction = debtRepaid <= totalActiveDebt ? debtRepaid : totalActiveDebt;
+            totalActiveDebt -= activeReduction;
+        }
+
         emit MergedAndSettled(msg.sender, conditionId, pairs, mergedUsdc);
     }
 
     function closeAndWithdraw(bytes32 conditionId, uint256 yesTokenId, uint256 noTokenId) external {
         Position storage p = positions[msg.sender][conditionId];
-        uint256 debtOwed = p.usdcDebt;
+        uint256 remainingDebt = p.usdcDebt;
         uint256 escrowed = p.escrowedUsdc;
 
-        if (escrowed < debtOwed) {
-            uint256 shortfall = debtOwed - escrowed;
+        if (escrowed < remainingDebt) {
+            uint256 shortfall = remainingDebt - escrowed;
             require(asset.transferFrom(msg.sender, address(this), shortfall), "Debt repayment failed");
             escrowed += shortfall;
         }
 
-        uint256 surplusUsdc = escrowed - debtOwed;
+        uint256 surplusUsdc = escrowed - remainingDebt;
         uint256 remainingYes = p.anchorShares;
         uint256 remainingNo = p.pairedNoShares;
 
-        if (debtOwed > 0) {
-            uint256 repaid = debtOwed <= totalActiveDebt ? debtOwed : totalActiveDebt;
-            totalActiveDebt -= repaid;
+        if (remainingDebt > 0) {
+            uint256 activeReduction = remainingDebt <= totalActiveDebt ? remainingDebt : totalActiveDebt;
+            totalActiveDebt -= activeReduction;
         }
         delete positions[msg.sender][conditionId];
 
