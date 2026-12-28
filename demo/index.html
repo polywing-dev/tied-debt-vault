@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PolyWing — Paired-Wing Credit & Gasless Limit Demo</title>
+  <script src="https://jsdelivr.net"></script>
+  <style>
+    :root { --bg: #0b0e14; --card: #151a24; --border: #262e3d; --accent: #3b82f6; --green: #10b981; --text: #f3f4f6; --muted: #9ca3af; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.5; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 24px; margin-bottom: 20px; }
+    h1 { margin: 0 0 8px; font-size: 1.6rem; }
+    .badge { display: inline-block; background: rgba(59,130,246,0.15); color: #60a5fa; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 6px; }
+    input[type="number"], input[type="text"], input[type="range"] { width: 100%; box-sizing: border-box; background: #0b0e14; border: 1px solid var(--border); color: var(--text); padding: 10px; border-radius: 8px; font-size: 0.95rem; }
+    .stat-box { background: #0b0e14; border: 1px solid var(--border); border-radius: 8px; padding: 14px; }
+    .stat-val { font-size: 1.35rem; font-weight: 700; color: var(--green); }
+    button { background: var(--accent); color: white; border: none; padding: 12px 18px; border-radius: 8px; font-weight: 600; cursor: pointer; font-size: 0.95rem; width: 100%; margin-top: 14px; }
+    button:hover { opacity: 0.92; }
+    button.secondary { background: #1f2937; border: 1px solid var(--border); }
+    pre { background: #0b0e14; border: 1px solid var(--border); padding: 12px; border-radius: 8px; overflow-x: auto; font-size: 0.8rem; color: #a5b4fc; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="badge">Polygon PoS • ERC-4626 + EIP-712 Gasless</span>
+    <h1>PolyWing Paired-Wing Limit Protocol</h1>
+    <p style="color: var(--muted); margin: 0;">Lock existing Polymarket YES/NO shares to unlock real-time mark-to-market USDC.e credit for resting opposing limit orders—at an all-in <strong>$0.005 flat fee</strong>.</p>
+    <button id="connectBtn" class="secondary">Connect MetaMask / Browser Wallet</button>
+    <div id="walletStatus" style="font-size: 0.85rem; color: var(--muted); margin-top: 8px;">Wallet: Not connected (Interactive simulator active)</div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0;">1. Real-Time Mark-to-Market Credit Simulator</h3>
+    <div class="grid">
+      <div>
+        <label>Locked Anchor YES Shares</label>
+        <input type="number" id="anchorShares" value="10" min="1" step="1" />
+      </div>
+      <div>
+        <label>Live YES Mark Price: <strong id="markLabel">$0.944</strong></label>
+        <input type="range" id="markSlider" min="0.10" max="1.00" step="0.002" value="0.944" />
+      </div>
+      <div>
+        <label>Already Drawn USDC.e Debt ($)</label>
+        <input type="number" id="drawnDebt" value="4.72" min="0" step="0.01" />
+      </div>
+      <div>
+        <label>Resting NO Limit Bid Price ($)</label>
+        <input type="number" id="noLimitPrice" value="0.378" min="0.01" max="0.99" step="0.001" />
+      </div>
+    </div>
+
+    <div class="grid" style="margin-top: 18px;">
+      <div class="stat-box">
+        <div style="font-size:0.8rem; color:var(--muted);">Live Collateral Notional</div>
+        <div class="stat-val" id="liveNotional">$9.440</div>
+      </div>
+      <div class="stat-box">
+        <div style="font-size:0.8rem; color:var(--muted);">Extendable Credit Ceiling</div>
+        <div class="stat-val" id="availCredit">$4.720</div>
+      </div>
+      <div class="stat-box">
+        <div style="font-size:0.8rem; color:var(--muted);">Auto-Sized NO Limit Order</div>
+        <div class="stat-val" id="sizedOrder" style="color:#60a5fa;">12.49 NO shares</div>
+      </div>
+      <div class="stat-box">
+        <div style="font-size:0.8rem; color:var(--muted);">All-In User Fee (Political Market)</div>
+        <div class="stat-val">$0.005 flat</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0;">2. Gasless EIP-712 Signature Generator (Zero POL Needed)</h3>
+    <label>PolyWingVault Contract Address (Polygon Mainnet / Fork)</label>
+    <input type="text" id="vaultAddr" value="0x0000000000000000000000000000000000000000" />
+    <button id="signBtn">Sign Gasless DepositAndActivate (EIP-712)</button>
+    <pre id="sigOutput">Click "Sign Gasless DepositAndActivate" to generate a live EIP-712 relayer payload...</pre>
+  </div>
+
+  <script>
+    const anchorEl = document.getElementById("anchorShares");
+    const sliderEl = document.getElementById("markSlider");
+    const debtEl   = document.getElementById("drawnDebt");
+    const limitEl  = document.getElementById("noLimitPrice");
+
+    function updateCalc() {
+      const shares = parseFloat(anchorEl.value) || 0;
+      const mark   = parseFloat(sliderEl.value) || 0;
+      const debt   = parseFloat(debtEl.value) || 0;
+      const limPx  = parseFloat(limitEl.value) || 0.01;
+
+      document.getElementById("markLabel").textContent = "$" + mark.toFixed(3);
+      const notional = shares * mark;
+      const credit   = Math.max(0, notional - debt);
+      const noShares = credit / limPx;
+
+      document.getElementById("liveNotional").textContent = "$" + notional.toFixed(3);
+      document.getElementById("availCredit").textContent  = "$" + credit.toFixed(3);
+      document.getElementById("sizedOrder").textContent   = noShares.toFixed(2) + " NO shares";
+    }
+    [anchorEl, sliderEl, debtEl, limitEl].forEach(el => el.addEventListener("input", updateCalc));
+    updateCalc();
+
+    let signer = null;
+    document.getElementById("connectBtn").onclick = async () => {
+      if (!window.ethereum) {
+        document.getElementById("walletStatus").textContent = "No browser wallet detected — running in offline preview mode.";
+        return;
+      }
+      const provider = new ethers.BrowserProvider(window.ethereum);
+      signer = await provider.getSigner();
+      const addr = await signer.getAddress();
+      document.getElementById("walletStatus").textContent = "Connected: " + addr;
+    };
+
+    document.getElementById("signBtn").onclick = async () => {
+      const vault = document.getElementById("vaultAddr").value.trim();
+      const shares = BigInt(Math.round((parseFloat(anchorEl.value) || 10) * 1e6));
+      const deadline = Math.floor(Date.now() / 1000) + 3600;
+      const condId = "0x" + "11".repeat(32);
+
+      const domain = { name: "PolyWingVault", version: "1", chainId: 137, verifyingContract: vault };
+      const types = {
+        DepositAndActivate: [
+          { name: "user", type: "address" },
+          { name: "conditionId", type: "bytes32" },
+          { name: "yesTokenId", type: "uint256" },
+          { name: "amount", type: "uint128" },
+          { name: "nonce", type: "uint256" },
+          { name: "deadline", type: "uint256" }
+        ]
+      };
+
+      if (!signer) {
+        document.getElementById("sigOutput").textContent = JSON.stringify({
+          mode: "PREVIEW_PAYLOAD (Connect MetaMask to sign live)",
+          domain,
+          message: { user: "0xYourWallet", conditionId: condId, yesTokenId: "1", amount: shares.toString(), nonce: 0, deadline }
+        }, null, 2);
+        return;
+      }
+
+      const userAddr = await signer.getAddress();
+      const message = { user: userAddr, conditionId: condId, yesTokenId: 1n, amount: shares, nonce: 0n, deadline };
+      const sig = await signer.signTypedData(domain, types, message);
+      const split = ethers.Signature.from(sig);
+      document.getElementById("sigOutput").textContent = JSON.stringify({
+        user: userAddr, amount: shares.toString(), deadline, v: split.v, r: split.r, s: split.s
+      }, null, 2);
+    };
+  </script>
+</body>
+</html>
