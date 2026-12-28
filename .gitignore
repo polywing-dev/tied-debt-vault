@@ -2,3 +2,7 @@ out/
 cache/
 broadcast/
 .env
+venv/
+__pycache__/
+*.pyc
+state.json
