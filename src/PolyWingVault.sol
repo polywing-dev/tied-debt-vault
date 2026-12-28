@@ -9,13 +9,7 @@ interface IERC20 {
 }
 
 interface IConditionalTokens {
-    function safeTransferFrom(
-        address from,
-        address to,
-        uint256 id,
-        uint256 value,
-        bytes calldata data
-    ) external;
+    function safeTransferFrom(address from, address to, uint256 id, uint256 value, bytes calldata data) external;
 
     function mergePositions(
         address collateralToken,
@@ -42,11 +36,11 @@ contract PolyWingVault {
     }
 
     struct Position {
-        uint256 anchorShares;     // Deposited YES/anchor ERC-1155 shares
-        uint256 pairedNoShares;   // NO shares accumulated via dynamic limit fills
-        uint256 usdcDebt;         // Total USDC extended across all partial fills
-        uint256 escrowedUsdc;     // USDC unlocked from merged pairs
-        bool feePaid;             // One-time flat $0.005 fee paid
+        uint256 anchorShares; // Deposited YES/anchor ERC-1155 shares
+        uint256 pairedNoShares; // NO shares accumulated via dynamic limit fills
+        uint256 usdcDebt; // Total USDC extended across all partial fills
+        uint256 escrowedUsdc; // USDC unlocked from merged pairs
+        bool feePaid; // One-time flat $0.005 fee paid
     }
 
     mapping(bytes32 => MarkData) public marketMarks;
@@ -67,8 +61,12 @@ contract PolyWingVault {
         uint256 usdcExtended,
         uint256 remainingCreditCeiling
     );
-    event MergedAndSettled(address indexed user, bytes32 indexed conditionId, uint256 pairsMerged, uint256 usdcUnlocked);
-    event PositionClosed(address indexed user, bytes32 indexed conditionId, uint256 returnedYes, uint256 returnedNo, uint256 surplusUsdc);
+    event MergedAndSettled(
+        address indexed user, bytes32 indexed conditionId, uint256 pairsMerged, uint256 usdcUnlocked
+    );
+    event PositionClosed(
+        address indexed user, bytes32 indexed conditionId, uint256 returnedYes, uint256 returnedNo, uint256 surplusUsdc
+    );
 
     constructor(address _ctf, address _usdc, address _oracleKeeper) {
         ctf = IConditionalTokens(_ctf);
@@ -154,12 +152,9 @@ contract PolyWingVault {
     }
 
     /// @notice Settles each partial or full resting NO limit fill dynamically against live notional
-    function settleLimitFill(
-        bytes32 conditionId,
-        uint256 noTokenId,
-        uint256 noSharesFilled,
-        uint256 usdcCostToPay
-    ) external {
+    function settleLimitFill(bytes32 conditionId, uint256 noTokenId, uint256 noSharesFilled, uint256 usdcCostToPay)
+        external
+    {
         Position storage p = positions[msg.sender][conditionId];
         require(p.feePaid, "Pay flat 0.5c fee first");
         require(noSharesFilled > 0 && usdcCostToPay > 0, "Zero fill");
@@ -179,11 +174,7 @@ contract PolyWingVault {
         require(usdc.transfer(msg.sender, usdcCostToPay), "USDC fill settlement failed");
 
         emit DynamicFillSettled(
-            msg.sender,
-            conditionId,
-            noSharesFilled,
-            usdcCostToPay,
-            availableCredit(msg.sender, conditionId)
+            msg.sender, conditionId, noSharesFilled, usdcCostToPay, availableCredit(msg.sender, conditionId)
         );
     }
 
@@ -229,8 +220,8 @@ contract PolyWingVault {
             ctf.safeTransferFrom(address(this), msg.sender, noTokenId, remainingNo, "");
         }
         if (surplusUsdc > 0) {
-require(usdc.transfer(msg.sender, surplusUsdc), "Surplus transfer failed");
-}
-emit PositionClosed(msg.sender, conditionId, remainingYes, remainingNo, surplusUsdc);
-}
+            require(usdc.transfer(msg.sender, surplusUsdc), "Surplus transfer failed");
+        }
+        emit PositionClosed(msg.sender, conditionId, remainingYes, remainingNo, surplusUsdc);
+    }
 }
