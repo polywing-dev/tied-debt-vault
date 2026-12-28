@@ -146,11 +146,13 @@ class PolyWingBridge:
             print(f"[SETTLE -> VAULT] +{filled_shares} NO | +${usdc_spent:.2f} debt | Left: ${self.get_available_credit():.2f}")
             return
 
-        tx = self.vault.functions.settleLimitFill(
+        tx = self.vault.functions.atomicSettleExchangeFill(
+            Web3.to_checksum_address(FUNDER_ADDRESS),
             bytes.fromhex(CONDITION_ID[2:]),
             int(NO_TOKEN_ID),
             int(round(filled_shares * 1_000_000)),
             int(round(usdc_spent * 1_000_000)),
+            b"",  # Replace with encoded CTFExchange.fillOrder(...) calldata in live execution
         ).build_transaction({
             "from": self.account.address,
             "nonce": self.w3.eth.get_transaction_count(self.account.address),

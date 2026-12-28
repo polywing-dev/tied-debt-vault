@@ -26,7 +26,7 @@ def send_tx(fn_call, sender, gas=3_000_000):
 
 # 1. Deploy PolyWingVault onto local Polygon fork
 VaultFactory = w3.eth.contract(abi=vault_art["abi"], bytecode=vault_art["bytecode"]["object"])
-receipt = send_tx(VaultFactory.constructor(REAL_CTF, REAL_USDC, keeper), keeper, gas=5_000_000)
+receipt = send_tx(VaultFactory.constructor(REAL_CTF, REAL_USDC, POLY_EXCHANGE, keeper), keeper, gas=5_000_000)
 vault_addr = receipt.contractAddress
 vault = w3.eth.contract(address=vault_addr, abi=vault_art["abi"])
 print(f"[1/6] Deployed PolyWingVault on Polygon Fork: {vault_addr} (Gas: {receipt.gasUsed})")
@@ -54,7 +54,7 @@ send_tx(usdc.functions.transfer(trader, 50_000_000), POLY_EXCHANGE)
 w3.provider.make_request("anvil_stopImpersonatingAccount", list((POLY_EXCHANGE,)))
 
 send_tx(usdc.functions.approve(vault_addr, 2**256 - 1), lp)
-send_tx(vault.functions.supplyUsdcLiquidity(1_000_000_000), lp)
+send_tx(vault.functions.deposit(1_000_000_000, lp), lp)
 print("[2/6] LP funded PolyWingVault with 1,000.00 real USDC.e")
 
 # 3. Prepare condition & split $10.00 USDC.e into 10 YES + 10 NO shares on live Polymarket CTF
@@ -75,7 +75,7 @@ print("[3/6] Trader split $10.00 USDC.e into 10 YES + 10 NO shares on Polymarket
 
 # 4. Single-tx depositAndActivate (locks 10 YES + pays flat $0.005 fee)
 rec_act = send_tx(vault.functions.depositAndActivate(cond_id, yes_id, 10_000_000), trader)
-print(f"[4/6] 1-Tx depositAndActivate executed! Gas used: {rec_act.gasUsed} | Flat fee collected: ${vault.functions.accruedProtocolFees().call() / 1e6:.3f}")
+print(f"[4/6] 1-Tx depositAndActivate executed! Gas used: {rec_act.gasUsed} | Flat fee collected: ${vault.functions.accruedTreasuryFees().call() / 1e6:.3f}")
 
 # 5. Keeper pushes mark $0.944 -> first 5 NO fill ($4.72); then drops to $0.850 -> second 5 NO fill ($3.78)
 send_tx(vault.functions.updateMarkPrice(cond_id, 944_000), keeper)
@@ -90,10 +90,10 @@ rec_merge = send_tx(vault.functions.mergePairedWings(cond_id), trader)
 send_tx(vault.functions.closeAndWithdraw(cond_id, yes_id, no_id), trader)
 
 final_usdc = usdc.functions.balanceOf(trader).call() / 1e6
-assert vault.functions.accruedProtocolFees().call() == 5_000, "Flat fee mismatch"
+assert vault.functions.accruedTreasuryFees().call() == 5_000, "Flat fee mismatch"
 assert abs(final_usdc - 49.995) < 1e-6, f"Balance mismatch: {final_usdc}"
-assert vault.functions.accruedProtocolFees().call() == 5_000, "Flat fee mismatch"
+assert vault.functions.accruedTreasuryFees().call() == 5_000, "Flat fee mismatch"
 assert abs(final_usdc - 49.995) < 1e-6, f"Balance mismatch: {final_usdc}"
-assert vault.functions.accruedProtocolFees().call() == 5_000, "Flat fee mismatch"
+assert vault.functions.accruedTreasuryFees().call() == 5_000, "Flat fee mismatch"
 assert abs(final_usdc - 49.995) < 1e-6, f"Balance mismatch: {final_usdc}"
 print(f"[6/6] Merged & closed! (Merge gas: {rec_merge.gasUsed}) | Trader final USDC.e: ${final_usdc:.3f} (Started $50.000 - $0.005 flat fee = $49.995)")
