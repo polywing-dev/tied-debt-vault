@@ -14,7 +14,7 @@ DRY_RUN = True
 SIMULATE_MODE = True
 POLYGON_RPC = "https://" + "polygon-bor-rpc." + "publicnode.com"
 VAULT_ADDRESS = "0x0000000000000000000000000000000000000000"
-ABI_PATH = "../out/PolyWingVault.sol/PolyWingVault.json"
+ABI_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "../out/PolyWingVault.sol/PolyWingVault.json"))
 
 CONDITION_ID = "0x" + "11" * 32
 YES_TOKEN_ID = "72095897215599895681149701722606364539867186803340437295210002622844727571825"
