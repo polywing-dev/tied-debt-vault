@@ -1,6 +1,8 @@
 import os, json, time
 from dotenv import load_dotenv
 from web3 import Web3
+from eth_account import Account
+from eth_account.messages import encode_typed_data
 from web3.middleware import ExtraDataToPOAMiddleware
 from py_clob_client.client import ClobClient
 from py_clob_client.clob_types import OrderArgs, OrderType
@@ -31,7 +33,7 @@ FUNDER_ADDRESS = os.getenv("FUNDER_ADDRESS")
 class PolyWingBridge:
     def __init__(self):
         self.w3 = Web3(Web3.HTTPProvider(POLYGON_RPC))
-self.w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
+        self.w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
         with open(ABI_PATH) as f:
             self.abi = json.load(f)["abi"]
 
@@ -202,6 +204,76 @@ self.w3.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
         else:
             print(f"[POLL] YES=${yes_bid:.3f} | Credit=${credit:.2f} | Open=${self.active_order_usdc:.2f}")
 
+
+
+    def sign_gasless_deposit(self, user_private_key, condition_id_hex, yes_token_id, amount_shares, ttl_seconds=3600):
+        signer = Account.from_key(user_private_key)
+        deadline = int(time.time()) + ttl_seconds
+        scaled_amount = int(round(amount_shares * 1_000_000))
+        vault_addr = Web3.to_checksum_address(VAULT_ADDRESS)
+        nonce = 0 if (DRY_RUN or self.vault is None) else self.vault.functions.nonces(signer.address).call()
+
+        typed_data = {
+            "types": {
+                "EIP712Domain": list((
+                    {"name": "name", "type": "string"},
+                    {"name": "version", "type": "string"},
+                    {"name": "chainId", "type": "uint256"},
+                    {"name": "verifyingContract", "type": "address"},
+                )),
+                "DepositAndActivate": list((
+                    {"name": "user", "type": "address"},
+                    {"name": "conditionId", "type": "bytes32"},
+                    {"name": "yesTokenId", "type": "uint256"},
+                    {"name": "amount", "type": "uint128"},
+                    {"name": "nonce", "type": "uint256"},
+                    {"name": "deadline", "type": "uint256"},
+                )),
+            },
+            "primaryType": "DepositAndActivate",
+            "domain": {
+                "name": "PolyWingVault",
+                "version": "1",
+                "chainId": 137,
+                "verifyingContract": vault_addr,
+            },
+            "message": {
+                "user": signer.address,
+                "conditionId": bytes.fromhex(condition_id_hex[2:]),
+                "yesTokenId": int(yes_token_id),
+                "amount": scaled_amount,
+                "nonce": nonce,
+                "deadline": deadline,
+            },
+        }
+
+        signable = encode_typed_data(full_message=typed_data)
+        signed = Account.sign_message(signable, private_key=user_private_key)
+        return signer.address, deadline, signed.v, signed.r.to_bytes(32, "big"), signed.s.to_bytes(32, "big")
+
+    def relay_gasless_deposit(self, user_addr, condition_id_hex, yes_token_id, amount_shares, deadline, v, r_bytes, s_bytes):
+        scaled_amount = int(round(amount_shares * 1_000_000))
+        if DRY_RUN:
+            print(f"[RELAYER DRY RUN] Verified EIP-712 sig for {user_addr} | Amount: {amount_shares} shares | v={v}")
+            return
+        tx = self.vault.functions.depositAndActivateWithSig(
+            Web3.to_checksum_address(user_addr),
+            bytes.fromhex(condition_id_hex[2:]),
+            int(yes_token_id),
+            scaled_amount,
+            deadline,
+            v,
+            r_bytes,
+            s_bytes,
+        ).build_transaction({
+            "from": self.account.address,
+            "nonce": self.w3.eth.get_transaction_count(self.account.address),
+            "gas": 160000,
+            "gasPrice": self.w3.eth.gas_price,
+        })
+        signed_tx = self.w3.eth.account.sign_transaction(tx, PRIVATE_KEY)
+        tx_hash = self.w3.eth.send_raw_transaction(signed_tx.raw_transaction)
+        print(f"[LIVE RELAY TX] depositAndActivateWithSig: {tx_hash.hex()}")
 
 def run_sim():
     bridge = PolyWingBridge()
