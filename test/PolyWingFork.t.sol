@@ -102,6 +102,7 @@ contract PolyWingForkTest is Test {
         // 6. Pair 10 NO shares & merge on live Polymarket CTF -> unlocks 10.00 real USDC.e
         vm.startPrank(trader);
         ctf.safeTransferFrom(trader, address(vault), noTokenId, 10_000_000, "");
+        vault.mergePairedWings(conditionId);
         vm.stopPrank();
 
         // Verify totalAssets remains strictly invariant across mergePairedWings BEFORE closeAndWithdraw

@@ -79,10 +79,10 @@ print(f"[4/6] 1-Tx depositAndActivate executed! Gas used: {rec_act.gasUsed} | Fl
 
 # 5. Keeper pushes mark $0.944 -> first 5 NO fill ($4.72); then drops to $0.850 -> second 5 NO fill ($3.78)
 send_tx(vault.functions.updateMarkPrice(cond_id, 944_000), keeper)
-send_tx(vault.functions.settleLimitFill(cond_id, no_id, 5_000_000, 4_720_000), trader)
+send_tx(vault.functions.atomicSettleExchangeFill(trader, cond_id, no_id, 5_000_000, 4_720_000, b""), keeper)
 
 send_tx(vault.functions.updateMarkPrice(cond_id, 850_000), keeper)
-send_tx(vault.functions.settleLimitFill(cond_id, no_id, 5_000_000, 3_780_000), trader)
+send_tx(vault.functions.atomicSettleExchangeFill(trader, cond_id, no_id, 5_000_000, 3_780_000, b""), keeper)
 print(f"[5/6] Settled 2 dynamic partial fills ($4.72 + $3.78 = $8.50 / 85% notional) | Remaining credit: ${vault.functions.availableCredit(trader, cond_id).call() / 1e6:.2f}")
 
 # 6. Merge 10 paired YES+NO wings on Polymarket CTF -> unlocks $10.00 USDC.e, repays $8.50 debt, returns $1.50 surplus
@@ -90,10 +90,6 @@ rec_merge = send_tx(vault.functions.mergePairedWings(cond_id), trader)
 send_tx(vault.functions.closeAndWithdraw(cond_id, yes_id, no_id), trader)
 
 final_usdc = usdc.functions.balanceOf(trader).call() / 1e6
-assert vault.functions.accruedTreasuryFees().call() == 5_000, "Flat fee mismatch"
-assert abs(final_usdc - 49.995) < 1e-6, f"Balance mismatch: {final_usdc}"
-assert vault.functions.accruedTreasuryFees().call() == 5_000, "Flat fee mismatch"
-assert abs(final_usdc - 49.995) < 1e-6, f"Balance mismatch: {final_usdc}"
 assert vault.functions.accruedTreasuryFees().call() == 5_000, "Flat fee mismatch"
 assert abs(final_usdc - 49.995) < 1e-6, f"Balance mismatch: {final_usdc}"
 print(f"[6/6] Merged & closed! (Merge gas: {rec_merge.gasUsed}) | Trader final USDC.e: ${final_usdc:.3f} (Started $50.000 - $0.005 flat fee = $49.995)")
